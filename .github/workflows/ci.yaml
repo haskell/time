@@ -167,9 +167,11 @@ jobs:
       run: |
         cd $HOME
         export PATH=$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin:$PATH
-        sudo apt-get install -y zstd
-        curl https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta/-/raw/master/bootstrap.sh | SKIP_GHC=1 sh
-        ghcup config add-release-channel https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta/-/raw/master/ghcup-wasm-0.0.9.yaml
+        sudo apt-get install -y jq unzip zstd
+        curl -fsSL --retry 5 https://raw.githubusercontent.com/haskell-wasm/ghc-wasm-meta/refs/heads/master/bootstrap.sh -o bootstrap.sh
+        SKIP_GHC=1 sh bootstrap.sh
+        rm bootstrap.sh
+        ghcup config add-release-channel https://raw.githubusercontent.com/haskell-wasm/ghc-wasm-meta/refs/heads/master/ghcup-wasm-0.0.9.yaml
         . $HOME/.ghc-wasm/env && ghcup install ghc wasm32-wasi-${{matrix.ghc}} -- $CONFIGURE_ARGS
         curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/dev/wasmtime-dev-x86_64-linux.tar.xz
         xz -d wasmtime-dev-x86_64-linux.tar.xz
