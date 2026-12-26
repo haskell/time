@@ -181,6 +181,8 @@ timeParseTimeSpecifier l mpad c =
             h <- parseDigitsUsual ZeroPadding 2
             optional (char ':')
             m <- parseDigitsUsual ZeroPadding 2
+            -- Check each width before removing the separator.
+            guard $ length h == 2 && length m == 2
             return (s : h ++ m)
     in
         case c of

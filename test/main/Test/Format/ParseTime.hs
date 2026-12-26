@@ -298,6 +298,16 @@ badParseTests =
         "bad"
         [ parseTest False (Nothing :: Maybe Day) "%Y" ""
         , parseTest False (Nothing :: Maybe TimeOfDay) "%-H" "18446744073709551616"
+        , parseTest @TimeZone False Nothing "%z" "+2360"
+        , parseTest @TimeZone False Nothing "%Ez" "-01:60"
+        , parseTest @TimeZone False Nothing "%Z" "+0099"
+        , parseTest @TimeZone False Nothing "%EZ" "-00:99"
+        , parseTest @TimeZone False Nothing "%-z" "+1:600"
+        , parseTest @TimeZone False Nothing "%_Z" "-123:4"
+        , parseTest False (Just $ hoursToTimeZone 16) "%-z" "+16:00"
+        , parseTest False (Just $ hoursToTimeZone 16) "%-z" "+1600"
+        , parseTest False (Just $ minutesToTimeZone (-119)) "%Ez" "-01:59"
+        , parseTest False (Just $ TimeOfDay 23 59 60.5) "%H:%M:%S%Q" "23:59:60.5"
         ]
 
 {-

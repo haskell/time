@@ -7,6 +7,7 @@ module Test.Format.ISO8601 (
 import Data.Coerce
 import Data.Ratio
 import Data.Time
+import Data.Time.Calendar.WeekDate (toWeekDate)
 import Data.Time.Format.ISO8601
 import Test.Arbitrary ()
 import Test.QuickCheck.Property
@@ -46,11 +47,12 @@ instance {-# OVERLAPPABLE #-} Arbitrary a => SpecialTestValues a
 instance SpecialTestValues TimeOfDay where
     specialTestValues = [TimeOfDay 0 0 0, TimeOfDay 0 0 60, TimeOfDay 1 0 60, TimeOfDay 24 0 0]
 
-instance SpecialTestValues (Integer, Int) where
-    testGen = do
-        Small y <- arbitrary
-        woy <- choose (-10, 120)
-        pure (y, woy)
+-- Derive valid months and weeks from dates, including week 53 only where it exists.
+readShowYearPart :: (Day -> (Integer, Int, Int)) -> Format (Integer, Int) -> [TestTree]
+readShowYearPart toDate fmt =
+    [nameTest "random" $ fmap (readShowProperty (const False) fmt . yearPart) arbitrary]
+  where
+    yearPart day = let (year, part, _) = toDate day in (year, part)
 
 readShowTestCheck :: (Eq a, Show a, SpecialTestValues a) => (a -> Bool) -> Format a -> [TestTree]
 readShowTestCheck skip fmt =
@@ -102,19 +104,19 @@ testReadShowFormat =
         nameTest
             "read-show format"
             [ nameTest "calendarFormat" $ readShowTests $ calendarFormat
-            , nameTest "yearMonthFormat" $ readShowTest $ yearMonthFormat
+            , nameTest "yearMonthFormat" $ readShowYearPart toGregorian yearMonthFormat
             , nameTest "yearFormat" $ readShowTest $ yearFormat
             , nameTest "centuryFormat" $ readShowTest $ centuryFormat
             , nameTest "expandedCalendarFormat" $ readShowTests $ expandedCalendarFormat 6
-            , nameTest "expandedYearMonthFormat" $ readShowTest $ expandedYearMonthFormat 6
+            , nameTest "expandedYearMonthFormat" $ readShowYearPart toGregorian $ expandedYearMonthFormat 6
             , nameTest "expandedYearFormat" $ readShowTest $ expandedYearFormat 6
             , nameTest "expandedCenturyFormat" $ readShowTest $ expandedCenturyFormat 4
             , nameTest "ordinalDateFormat" $ readShowTests $ ordinalDateFormat
             , nameTest "expandedOrdinalDateFormat" $ readShowTests $ expandedOrdinalDateFormat 6
             , nameTest "weekDateFormat" $ readShowTests $ weekDateFormat
-            , nameTest "yearWeekFormat" $ readShowTests $ yearWeekFormat
+            , nameTest "yearWeekFormat" $ readBoth $ readShowYearPart toWeekDate . yearWeekFormat
             , nameTest "expandedWeekDateFormat" $ readShowTests $ expandedWeekDateFormat 6
-            , nameTest "expandedYearWeekFormat" $ readShowTests $ expandedYearWeekFormat 6
+            , nameTest "expandedYearWeekFormat" $ readBoth $ readShowYearPart toWeekDate . expandedYearWeekFormat 6
             , nameTest "timeOfDayFormat" $ readShowTests $ timeOfDayFormat
             , nameTest "hourMinuteFormat" $ readShowTestsCheck (\(TimeOfDay _ _ s) -> s >= 60) $ hourMinuteFormat
             , nameTest "hourFormat" $ readShowTestCheck (\(TimeOfDay _ _ s) -> s >= 60) $ hourFormat
@@ -358,5 +360,72 @@ testShowFormats =
         , testShowReadFormat "hourFormat" hourFormat "18.9475" (TimeOfDay 18 56 51)
         ]
 
+testFieldBounds :: TestTree
+testFieldBounds =
+    nameTest
+        "field bounds"
+        [ testReadFormatFails "yearMonthFormat" yearMonthFormat "2024-00"
+        , testReadFormatFails "yearMonthFormat" yearMonthFormat "2024-13"
+        , testReadFormatFails "expandedYearMonthFormat" (expandedYearMonthFormat 6) "+002024-13"
+        , testReadFormatFails "yearWeekFormat" (yearWeekFormat ExtendedFormat) "2024-W53"
+        , testReadFormatFails "yearWeekFormat" (yearWeekFormat BasicFormat) "2024W54"
+        , testReadFormatFails "expandedYearWeekFormat" (expandedYearWeekFormat 6 ExtendedFormat) "+002024-W00"
+        , testShowReadFormat "yearWeekFormat" (yearWeekFormat ExtendedFormat) "2020-W53" (2020, 53)
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat ExtendedFormat) "12:60"
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat ExtendedFormat) "00:99"
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat ExtendedFormat) "23:60"
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat BasicFormat) "1260.5"
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat BasicFormat) "2400.01"
+        , testReadFormatFails "hourMinuteFormat" (hourMinuteFormat ExtendedFormat) "24:00.000000000000001"
+        , testReadFormat "hourMinuteFormat" (hourMinuteFormat ExtendedFormat) "23:59,5" (TimeOfDay 23 59 30)
+        , testShowReadFormat "hourMinuteFormat" (hourMinuteFormat BasicFormat) "2400" (TimeOfDay 24 0 0)
+        , testShowReadFormat "hourFormat" hourFormat "24" (TimeOfDay 24 0 0)
+        , testReadFormat "hourFormat" hourFormat "23.9999999999999999" (TimeOfDay 24 0 0)
+        , testReadFormat "hourFormat" hourFormat "23,9999999999999999" (TimeOfDay 24 0 0)
+        , testReadFormatFails "hourFormat" hourFormat "24.0000000000000001"
+        , testReadFormatFails "hourFormat" hourFormat "24,0000000000000001"
+        , testReadFormatFails "timeOfDayFormat" (timeOfDayFormat ExtendedFormat) "24:00:00.0000000000001"
+        , testReadFormat "timeOfDayFormat" (timeOfDayFormat ExtendedFormat) "24:00:00.000" (TimeOfDay 24 0 0)
+        , testReadFormatFails "timeOffsetFormat" (timeOffsetFormat ExtendedFormat) "+23:60"
+        , testReadFormatFails "timeOffsetFormat" (timeOffsetFormat BasicFormat) "-0099"
+        , testReadFormatFails "timeOffsetFormat" (timeOffsetFormat ExtendedFormat) "+24:01"
+        , testReadFormatFails "timeOffsetFormat" (timeOffsetFormat BasicFormat) "+25"
+        , testShowReadFormat "timeOffsetFormat" (timeOffsetFormat ExtendedFormat) "-23:59" (minutesToTimeZone (-1439))
+        , testReadFormatFails "alternativeDurationTimeFormat" (alternativeDurationTimeFormat ExtendedFormat) "P0000-00-00T12:60:00"
+        , testReadFormatFails "alternativeDurationTimeFormat" (alternativeDurationTimeFormat BasicFormat) "P00000000T240100"
+        , testReadFormatFails "alternativeDurationTimeFormat" (alternativeDurationTimeFormat BasicFormat) "P00000000T235960"
+        , testReadFormatFails "alternativeDurationDaysFormat" (alternativeDurationDaysFormat ExtendedFormat) "P0000-12-00"
+        , testReadFormat "durationTimeFormat" durationTimeFormat "PT60M" (CalendarDiffTime 0 3600)
+        , testReadFormat "durationTimeFormat" durationTimeFormat "PT60S" (CalendarDiffTime 0 60)
+        ]
+
+testLeapSeconds :: TestTree
+testLeapSeconds =
+    nameTest
+        "leap seconds"
+        [ testShowReadFormat "timeOfDayFormat" (timeOfDayFormat BasicFormat) "123460.5" (TimeOfDay 12 34 60.5)
+        , testReadFormatFails "timeOfDayFormat" (timeOfDayFormat ExtendedFormat) "23:59:61"
+        , testReadFormatFails "utcTimeFormat" (iso8601Format @UTCTime) "2016-12-31T12:34:60Z"
+        , testReadFormat
+            "utcTimeFormat"
+            (iso8601Format @UTCTime)
+            "2016-12-31T24:00:00Z"
+            (UTCTime (fromGregorian 2017 1 1) 0)
+        , testShowReadFormat
+            "zonedTimeFormat"
+            iso8601Format
+            "2017-01-01T00:59:60.5+01:00"
+            (ZonedTime (LocalTime (fromGregorian 2017 1 1) (TimeOfDay 0 59 60.5)) (hoursToTimeZone 1))
+        , testReadFormatFails "zonedTimeFormat" (iso8601Format @ZonedTime) "2017-01-01T00:59:60+02:00"
+        , testShowReadFormat
+            "timeOfDayAndOffsetFormat"
+            (timeOfDayAndOffsetFormat BasicFormat)
+            "182960-0530"
+            (TimeOfDay 18 29 60, minutesToTimeZone (-330))
+        , testReadFormatFails "timeOfDayAndOffsetFormat" (timeOfDayAndOffsetFormat ExtendedFormat) "23:59:60+01:00"
+        , nameTest "hourMinuteFormat" $ assertEqual "" Nothing $ formatShowM (hourMinuteFormat ExtendedFormat) (TimeOfDay 23 59 60)
+        , nameTest "hourFormat" $ assertEqual "" Nothing $ formatShowM hourFormat (TimeOfDay 12 59 60.5)
+        ]
+
 testISO8601 :: TestTree
-testISO8601 = nameTest "ISO8601" [testShowFormats, testReadShowFormat]
+testISO8601 = nameTest "ISO8601" [testShowFormats, testReadShowFormat, testFieldBounds, testLeapSeconds]

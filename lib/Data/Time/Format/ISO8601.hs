@@ -56,9 +56,11 @@ module Data.Time.Format.ISO8601 (
     isoMakeTimeOfDayValid,
 ) where
 
+import Control.Monad (guard)
 import Control.Monad.Fail
 import Data.Fixed
 import Data.Format
+import Data.Maybe (isJust)
 import Data.Ratio
 import Data.Time.Calendar.CalendarDiffDays
 import Data.Time.Calendar.Days
@@ -115,7 +117,7 @@ yearFormat' :: Format Integer
 yearFormat' = integerFormat NegSign (Just 4)
 
 monthFormat :: Format Int
-monthFormat = integerFormat NoSign (Just 2)
+monthFormat = clipFormat (1, 12) $ integerFormat NoSign (Just 2)
 
 dayOfMonthFormat :: Format Int
 dayOfMonthFormat = integerFormat NoSign (Just 2)
@@ -146,7 +148,7 @@ hourDecimalFormat :: Format (Fixed E16) -- need four extra decimal places for ho
 hourDecimalFormat = decimalFormat NoSign (Just 2)
 
 minuteFormat :: Format Int
-minuteFormat = integerFormat NoSign (Just 2)
+minuteFormat = clipFormat (0, 59) $ integerFormat NoSign (Just 2)
 
 minuteDecimalFormat :: Format (Fixed E14) -- need two extra decimal places for minutes
 minuteDecimalFormat = decimalFormat NoSign (Just 2)
@@ -165,6 +167,9 @@ mapWeekDate :: Format (Integer, (Int, Int)) -> Format Day
 mapWeekDate =
     mapMFormat (\(y, (w, d)) -> fromWeekDateValid y w d) (\day -> (\(y, w, d) -> Just (y, (w, d))) $ toWeekDate day)
 
+mapYearWeek :: Format (Integer, Int) -> Format (Integer, Int)
+mapYearWeek = filterFormat $ \(y, w) -> isJust $ fromWeekDateValid y w 1
+
 -- | Like 'makeTimeOfDayValid', but accepts @24 0 0@ per ISO 8601:2004(E) sec. 4.2.3
 --
 -- @since 1.12
@@ -173,7 +178,20 @@ isoMakeTimeOfDayValid 24 0 0 = return (TimeOfDay 24 0 0)
 isoMakeTimeOfDayValid h m s = makeTimeOfDayValid h m s
 
 mapTimeOfDay :: Format (Int, (Int, Pico)) -> Format TimeOfDay
-mapTimeOfDay = mapMFormat (\(h, (m, s)) -> isoMakeTimeOfDayValid h m s) (\(TimeOfDay h m s) -> Just (h, (m, s)))
+mapTimeOfDay =
+    mapMFormat (\(h, (m, s)) -> isoMakeTimeOfDayValid h m s) (\(TimeOfDay h m s) -> Just (h, (m, s)))
+
+-- An input hour of 24 requires an exactly zero fraction, even beyond our
+-- precision. A fractional hour just below 24 can legitimately round to 24.
+clockFormat :: Format TimeOfDay -> Format TimeOfDay
+clockFormat fmt = MkFormat showClock readClock
+  where
+    showClock (TimeOfDay h m s) = isoMakeTimeOfDayValid h m s >>= formatShowM fmt
+    readClock = do
+        (str, tod) <- gather $ formatReadP fmt
+        let fraction = drop 1 $ dropWhile (`notElem` ".,") str
+        guard $ take 2 str /= "24" || all (== '0') fraction
+        return tod
 
 -- | @yyyy-mm-dd@ (extended), @yyyymmdd@ (basic) [ISO 8601:2004(E) sec. 4.1.2.2]
 calendarFormat :: FormatExtension -> Format Day
@@ -222,7 +240,7 @@ weekDateFormat fe = mapWeekDate $ extDashFormat fe yearFormat $ extDashFormat fe
 
 -- | @yyyy-Www@ (extended), @yyyyWww@ (basic) [ISO 8601:2004(E) sec. 4.1.4.3]
 yearWeekFormat :: FormatExtension -> Format (Integer, Int)
-yearWeekFormat fe = extDashFormat fe yearFormat weekOfYearFormat
+yearWeekFormat fe = mapYearWeek $ extDashFormat fe yearFormat weekOfYearFormat
 
 -- | @±__y__yyyy-Www-d@ (extended), @±__y__yyyyWwwD@ (basic) [ISO 8601:2004(E) sec. 4.1.4.4]
 expandedWeekDateFormat :: Int -> FormatExtension -> Format Day
@@ -231,44 +249,48 @@ expandedWeekDateFormat n fe =
 
 -- | @±__y__yyyy-Www@ (extended), @±__y__yyyyWww@ (basic) [ISO 8601:2004(E) sec. 4.1.4.4]
 expandedYearWeekFormat :: Int -> FormatExtension -> Format (Integer, Int)
-expandedYearWeekFormat n fe = extDashFormat fe (expandedYearFormat n) weekOfYearFormat
+expandedYearWeekFormat n fe = mapYearWeek $ extDashFormat fe (expandedYearFormat n) weekOfYearFormat
 
 -- | @hh:mm:ss[.s__s__]@ (extended), @hhmmss[.s__s__]@ (basic) [ISO 8601:2004(E) sec. 4.2.2.2, 4.2.2.4(a)]
 timeOfDayFormat :: FormatExtension -> Format TimeOfDay
-timeOfDayFormat fe = mapTimeOfDay $ extColonFormat fe hourFormat' $ extColonFormat fe minuteFormat secondFormat
+timeOfDayFormat fe =
+    clockFormat $ mapTimeOfDay $ extColonFormat fe hourFormat' $ extColonFormat fe minuteFormat secondFormat
 
 -- workaround for the 'fromRational' in 'Fixed', which uses 'floor' instead of 'round'
 fromRationalRound :: Rational -> NominalDiffTime
 fromRationalRound r = fromRational $ round (r * 1000000000000) % 1000000000000
 
+fromClockSeconds :: Rational -> Maybe TimeOfDay
+fromClockSeconds seconds =
+    case timeToDaysAndTimeOfDay $ fromRationalRound seconds of
+        (0, tod) -> Just tod
+        (1, TimeOfDay 0 0 0) -> Just $ TimeOfDay 24 0 0
+        _ -> Nothing
+
+reducedClockFormat :: Format TimeOfDay -> Format TimeOfDay
+reducedClockFormat = clockFormat . filterFormat ((< 60) . todSec)
+
 -- | @hh:mm[.m__m__]@ (extended), @hhmm[.m__m__]@ (basic) [ISO 8601:2004(E) sec. 4.2.2.3(a), 4.2.2.4(b)]
+-- Leap seconds require an explicit seconds field. Use 'timeOfDayFormat' for these.
 hourMinuteFormat :: FormatExtension -> Format TimeOfDay
 hourMinuteFormat fe =
     let
-        toTOD (h, m) =
-            case timeToDaysAndTimeOfDay $ fromRationalRound $ toRational $ (fromIntegral h) * 3600 + m * 60 of
-                (0, tod) -> Just tod
-                (1, TimeOfDay 0 0 0) -> Just $ TimeOfDay 24 0 0
-                _ -> Nothing
-        fromTOD tod =
-            let
-                mm = (realToFrac $ daysAndTimeOfDayToTime 0 tod) / 60
-            in
-                Just $ quotRemBy 60 mm
+        toTOD (h, m) = do
+            guard $ m < 60 && (h < 24 || (h == 24 && m == 0))
+            fromClockSeconds $ toRational $ fromIntegral h * 3600 + m * 60
+        fromTOD tod = Just $ quotRemBy 60 $ realToFrac (daysAndTimeOfDayToTime 0 tod) / 60
     in
-        mapMFormat toTOD fromTOD $ extColonFormat fe hourFormat' $ minuteDecimalFormat
+        reducedClockFormat $ mapMFormat toTOD fromTOD $ extColonFormat fe hourFormat' minuteDecimalFormat
 
 -- | @hh[.h__h__]@ [ISO 8601:2004(E) sec. 4.2.2.3(b), 4.2.2.4(c)]
+-- Leap seconds require an explicit seconds field. Use 'timeOfDayFormat' for these.
 hourFormat :: Format TimeOfDay
 hourFormat =
     let
-        toTOD h = case timeToDaysAndTimeOfDay $ fromRationalRound $ toRational $ h * 3600 of
-            (0, tod) -> Just tod
-            (1, TimeOfDay 0 0 0) -> Just $ TimeOfDay 24 0 0
-            _ -> Nothing
-        fromTOD tod = Just $ (realToFrac $ daysAndTimeOfDayToTime 0 tod) / 3600
+        toTOD h = fromClockSeconds $ toRational $ h * 3600
+        fromTOD tod = Just $ realToFrac (daysAndTimeOfDayToTime 0 tod) / 3600
     in
-        mapMFormat toTOD fromTOD $ hourDecimalFormat
+        reducedClockFormat $ mapMFormat toTOD fromTOD $ clipFormat (0, 24) hourDecimalFormat
 
 -- | @Tx@ [ISO 8601:2004(E) sec. 4.2.2.5]
 withTimeDesignator :: Format t -> Format t
@@ -279,6 +301,7 @@ withUTCDesignator :: Format t -> Format t
 withUTCDesignator f = f <** specialCaseReadFormat ((), "") (literalFormat "Z")
 
 -- | @±hh:mm@ (extended), @±hhmm@ (basic) [ISO 8601:2004(E) sec. 4.2.5.1]
+-- The offset must be less than 24 hours in magnitude.
 timeOffsetFormat :: FormatExtension -> Format TimeZone
 timeOffsetFormat fe =
     let
@@ -293,16 +316,23 @@ timeOffsetFormat fe =
                 (h, m) = quotRem (abs mm) 60
             in
                 (signum mm, Right (h, m))
-        digits2 = integerFormat NoSign (Just 2)
+        hours = clipFormat (0, 23) hourFormat'
     in
         specialCaseReadFormat (utc, "") $
             specialCaseReadFormat (utc, "Z") $
                 isoMap toTimeZone fromTimeZone $
-                    mandatorySignFormat <**> (digits2 <++> extColonFormat fe digits2 digits2)
+                    mandatorySignFormat <**> (hours <++> extColonFormat fe hours minuteFormat)
+
+-- Check the UTC minute without requiring a table of leap second dates.
+validLeapSecond :: TimeZone -> TimeOfDay -> Bool
+validLeapSecond tz tod = todSec tod < 60 || (todHour utcTOD == 23 && todMin utcTOD == 59)
+  where
+    (_, utcTOD) = localToUTCTimeOfDay tz tod
 
 -- | @hh:mm:ss±hh:mm@ (extended), @hhmmss±hhmm@ (basic) [ISO 8601:2004(E) sec. 4.2.5.2]
 timeOfDayAndOffsetFormat :: FormatExtension -> Format (TimeOfDay, TimeZone)
-timeOfDayAndOffsetFormat fe = timeOfDayFormat fe <**> timeOffsetFormat fe
+timeOfDayAndOffsetFormat fe =
+    filterFormat (\(tod, tz) -> validLeapSecond tz tod) $ timeOfDayFormat fe <**> timeOffsetFormat fe
 
 -- | @xTy@ [ISO 8601:2004(E) sec. 4.3.2]
 localTimeFormat :: Format Day -> Format TimeOfDay -> Format LocalTime
@@ -312,13 +342,15 @@ localTimeFormat fday ftod =
 -- | @xTy±hh:mm@ (extended), @xTy±hhmm@ (basic) [ISO 8601:2004(E) sec. 4.3.2]
 zonedTimeFormat :: Format Day -> Format TimeOfDay -> FormatExtension -> Format ZonedTime
 zonedTimeFormat fday ftod fe =
-    isoMap (\(lt, tz) -> ZonedTime lt tz) (\(ZonedTime lt tz) -> (lt, tz)) $
-        timeAndOffsetFormat (localTimeFormat fday ftod) fe
+    filterFormat (\(ZonedTime lt tz) -> validLeapSecond tz $ localTimeOfDay lt) $
+        isoMap (\(lt, tz) -> ZonedTime lt tz) (\(ZonedTime lt tz) -> (lt, tz)) $
+            timeAndOffsetFormat (localTimeFormat fday ftod) fe
 
 -- | @xTyZ@ [ISO 8601:2004(E) sec. 4.3.2]
 utcTimeFormat :: Format Day -> Format TimeOfDay -> Format UTCTime
 utcTimeFormat fday ftod =
-    isoMap (localTimeToUTC utc) (utcToLocalTime utc) $ withUTCDesignator $ localTimeFormat fday ftod
+    isoMap (localTimeToUTC utc) (utcToLocalTime utc) $
+        filterFormat (validLeapSecond utc . localTimeOfDay) $ withUTCDesignator $ localTimeFormat fday ftod
 
 -- | @xTy@ [ISO 8601:2004(E) sec. 4.3.3]
 dayAndTimeFormat :: Format Day -> Format time -> Format (Day, time)
@@ -375,7 +407,7 @@ alternativeDurationDaysFormat fe =
         isoMap toCD fromCD $
             (**>) (literalFormat "P") $
                 extDashFormat fe (clipFormat (0, 9999) $ integerFormat NegSign $ Just 4) $
-                    extDashFormat fe (clipFormat (0, 12) $ integerFormat NegSign $ Just 2) $
+                    extDashFormat fe (clipFormat (0, 11) $ integerFormat NegSign $ Just 2) $
                         (clipFormat (0, 30) $ integerFormat NegSign $ Just 2)
 
 -- | @Pyyyy-mm-ddThh:mm:ss@ (extended), @PyyyymmddThhmmss@ (basic) [ISO 8601:2004(E) sec. 4.4.3.3]
@@ -393,9 +425,8 @@ alternativeDurationTimeFormat fe =
         isoMap toCT fromCT $
             (<**>) (alternativeDurationDaysFormat fe) $
                 withTimeDesignator $
-                    extColonFormat fe (clipFormat (0, 24) $ integerFormat NegSign (Just 2)) $
-                        extColonFormat fe (clipFormat (0, 60) $ integerFormat NegSign (Just 2)) $
-                            (clipFormat (0, 60) $ decimalFormat NegSign (Just 2))
+                    extColonFormat fe (clipFormat (0, 23) hourFormat') $
+                        extColonFormat fe minuteFormat $ filterFormat (< 60) secondFormat
 
 -- | @x\/y@ [ISO 8601:2004(E) sec. 4.4.4.1]
 intervalFormat :: Format a -> Format b -> Format (a, b)
