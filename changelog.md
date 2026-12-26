@@ -1,5 +1,9 @@
 # Change Log
 
+## Unreleased
+
+- fix diffGregorianDurationClip and diffJulianDurationClip to count whole months ending on a clipped date (#313). This also affects diffLocalDurationClip and diffUTCDurationClip.
+
 ## [1.16.0.1] - 2026-07-20
 
 - fix gregorianPaschalMoon and gregorianEaster

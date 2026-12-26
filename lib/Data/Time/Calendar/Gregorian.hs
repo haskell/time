@@ -97,21 +97,16 @@ diffGregorianDurationClip :: Day -> Day -> CalendarDiffDays
 diffGregorianDurationClip day2 day1 =
     let
         (y1, m1, d1) = toGregorian day1
-        (y2, m2, d2) = toGregorian day2
+        (y2, m2, _) = toGregorian day2
         ym1 = y1 * 12 + toInteger m1
         ym2 = y2 * 12 + toInteger m2
         ymdiff = ym2 - ym1
-        ymAllowed =
-            if day2 >= day1
-                then
-                    if d2 >= d1
-                        then ymdiff
-                        else ymdiff - 1
-                else
-                    if d2 <= d1
-                        then ymdiff
-                        else ymdiff + 1
-        dayAllowed = addGregorianDurationClip (CalendarDiffDays ymAllowed 0) day1
+        -- Clip the starting day to the end of the target month if necessary.
+        candidate = fromGregorian y2 m2 d1
+        (ymAllowed, dayAllowed)
+            | day2 >= day1 && candidate > day2 = (ymdiff - 1, addGregorianMonthsClip (ymdiff - 1) day1)
+            | day2 < day1 && candidate < day2 = (ymdiff + 1, addGregorianMonthsClip (ymdiff + 1) day1)
+            | otherwise = (ymdiff, candidate)
     in
         CalendarDiffDays ymAllowed $ diffDays day2 dayAllowed
 
