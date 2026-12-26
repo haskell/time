@@ -1,8 +1,18 @@
 #!/usr/bin/env -S bash -e
 rm -f dist-newstyle/cache/config
-ghcup set ghc $1
+# GHCup resolves abbreviated versions against the current release channel.
+# Use the compiler installed when the container was built.
+installed=$(ghcup list -t ghc -c installed -r)
+version=$(awk -v requested="$1" '
+    $2 == requested || index($2, requested ".") == 1 { print $2 }
+' <<< "$installed" | sort -V | tail -n 1)
 autoreconf -i
-source $HOME/.ghc-wasm/env
+source "$HOME/.ghc-wasm/env"
+if [[ -z "$version" ]]; then
+    ghcup install ghc "$1" -- $CONFIGURE_ARGS
+    version=$1
+fi
+ghcup set ghc "$version"
 cabal \
     --with-compiler=wasm32-wasi-ghc \
     --with-hc-pkg=wasm32-wasi-ghc-pkg \

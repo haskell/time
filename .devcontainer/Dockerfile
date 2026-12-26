@@ -43,7 +43,10 @@ RUN curl -fsSL --retry 5 https://raw.githubusercontent.com/haskell-wasm/ghc-wasm
     && SKIP_GHC=1 sh bootstrap.sh \
     && rm bootstrap.sh
 RUN ghcup config add-release-channel https://raw.githubusercontent.com/haskell-wasm/ghc-wasm-meta/refs/heads/master/ghcup-wasm-0.0.9.yaml
-RUN . /home/vscode/.ghc-wasm/env && for V in $GHC_WASM32_VERSIONS; do ghcup install ghc $V -- $CONFIGURE_ARGS; done
+RUN . /home/vscode/.ghc-wasm/env && \
+    for V in $GHC_WASM32_VERSIONS; do \
+        ghcup install ghc "$V" -- $CONFIGURE_ARGS || exit 1; \
+    done
 RUN curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/dev/wasmtime-dev-x86_64-linux.tar.xz
 RUN xz -d wasmtime-dev-x86_64-linux.tar.xz
 RUN tar xvf wasmtime-dev-x86_64-linux.tar
