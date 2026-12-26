@@ -11,7 +11,7 @@ module Data.Time.Format.Parse.Class (
 
 import Control.Monad
 import Data.Char
-import Data.Foldable
+import Data.Foldable (for_)
 import Data.Maybe
 import Data.Proxy
 import Data.Time.Format.Locale
