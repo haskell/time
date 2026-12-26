@@ -1,4 +1,4 @@
 packages: time.cabal
-tests: true
+tests: True
 constraints:
     splitmix >= 0.1.2
