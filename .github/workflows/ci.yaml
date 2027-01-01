@@ -255,7 +255,7 @@ jobs:
       run: cabal v1-haddock
 
   build-macos:
-    runs-on: macOS-latest
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
